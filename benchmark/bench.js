@@ -9,6 +9,8 @@ const fastifySession = require('..')
 const fastifyCookie = require('@fastify/cookie')
 const { createAtomicRedisStore } = require('../examples/atomicRedisStore')
 
+let redisClient
+
 function createServer (sessionPlugin, cookiePlugin, storeType, store) {
   let requestCounter = 0
 
@@ -63,35 +65,23 @@ function testFunction (sessionPlugin, cookiePlugin, storeType, store) {
   }
 }
 
-function redisTest (sessionPlugin, cookiePlugin) {
-  let redisClient
-  let run
-
-  return {
-    // `before` runs once for the warmup and once for the actual test
-    async before () {
-      if (redisClient) return
-
-      redisClient = createClient()
-      await redisClient.connect()
-      const store = await createAtomicRedisStore({ client: redisClient })
-      run = testFunction(sessionPlugin, cookiePlugin, 'redis', store)
-    },
-    test: () => run(),
-    async after () {
-      await redisClient.close()
-    }
-  }
-}
-
 async function main () {
   const { default: cronometro } = await import('cronometro')
+
+  redisClient = createClient()
+  await redisClient.connect()
+  const redisStore = await createAtomicRedisStore({ client: redisClient })
 
   return cronometro(
     {
       memory: testFunction(fastifySession, fastifyCookie),
       file: testFunction(fastifySession, fastifyCookie, 'file'),
-      redis: redisTest(fastifySession, fastifyCookie)
+      redis: {
+        test: testFunction(fastifySession, fastifyCookie, 'redis', redisStore),
+        async after () {
+          return redisClient.disconnect()
+        }
+      }
     },
     {
       iterations: 25,
@@ -101,7 +91,9 @@ async function main () {
 }
 
 if (isMainThread) {
-  main().catch(error => console.error(error))
+  main()
+    .then(() => redisClient.quit())
+    .catch(error => console.error(error))
 } else {
   module.exports = main
 }
